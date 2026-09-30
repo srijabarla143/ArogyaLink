@@ -1,0 +1,7 @@
+{
+  "name": "ArogyaLink",
+  "description": "Senior-friendly mobile healthcare assistant for medication adherence, caregiver alerts, and SOS emergency support.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
