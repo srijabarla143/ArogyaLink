@@ -16,12 +16,21 @@ import {
 } from 'lucide-react';
 import { VitalRecord, SeniorProfile } from '../types';
 import { playSuccessChime, speakText } from '../utils/audio';
+import { apiRequest } from '../utils/api';
+
+interface MissedMedSummary {
+  name: string;
+  dosage: string;
+  scheduledTime: string;
+}
 
 interface VitalsTrackerProps {
   vitals: VitalRecord[];
   onAddVital: (vital: Omit<VitalRecord, 'id'>) => void;
   profile: SeniorProfile;
   highContrast: boolean;
+  adherencePercentage?: number;
+  missedMeds?: MissedMedSummary[];
 }
 
 export const VitalsTracker: React.FC<VitalsTrackerProps> = ({
@@ -29,6 +38,8 @@ export const VitalsTracker: React.FC<VitalsTrackerProps> = ({
   onAddVital,
   profile,
   highContrast,
+  adherencePercentage = 100,
+  missedMeds = [],
 }) => {
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
   const [systolic, setSystolic] = useState<number>(120);
@@ -41,6 +52,7 @@ export const VitalsTracker: React.FC<VitalsTrackerProps> = ({
   const [notes, setNotes] = useState<string>('');
 
   const [aiReport, setAiReport] = useState<any | null>(null);
+  const [aiReportError, setAiReportError] = useState<string | null>(null);
   const [isGeneratingReport, setIsGeneratingReport] = useState<boolean>(false);
 
   const latestVital = vitals[0] || null;
@@ -82,20 +94,21 @@ export const VitalsTracker: React.FC<VitalsTrackerProps> = ({
   // Generate Doctor Summary with Gemini
   const handleGenerateSummary = async () => {
     setIsGeneratingReport(true);
+    setAiReportError(null);
+    setAiReport(null);
     try {
-      const res = await fetch('/api/ai/generate-summary', {
+      const data = await apiRequest('/api/ai/generate-summary', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          adherenceRate: 94,
+          adherenceRate: adherencePercentage,
+          missedMeds,
           vitals: vitals.slice(0, 5),
           timeRange: 'Past 7 Days',
         }),
       });
-      const data = await res.json();
       setAiReport(data);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setAiReportError(err?.message || 'Unable to generate report right now.');
     } finally {
       setIsGeneratingReport(false);
     }
@@ -239,6 +252,33 @@ export const VitalsTracker: React.FC<VitalsTrackerProps> = ({
         </div>
       </div>
 
+      {/* AI Doctor Visit Error */}
+      {aiReportError && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span>{aiReportError}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleGenerateSummary}
+              disabled={isGeneratingReport}
+              className="px-3 py-1 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setAiReportError(null)}
+              className="text-xs font-bold text-rose-700 hover:underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* AI Doctor Visit Report Card if generated */}
       {aiReport && (
         <div className="p-6 rounded-3xl bg-gradient-to-br from-indigo-900 via-slate-900 to-indigo-950 text-white shadow-lg border border-indigo-700/50 space-y-4">
@@ -246,7 +286,7 @@ export const VitalsTracker: React.FC<VitalsTrackerProps> = ({
             <div className="flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-indigo-400" />
               <h4 className="font-extrabold text-lg font-['Outfit']">
-                AI Clinical Consultation Summary (Gemini 3.8)
+                AI Clinical Consultation Summary
               </h4>
             </div>
             <button

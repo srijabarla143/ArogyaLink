@@ -37,13 +37,45 @@ export interface MedicineHistoryRecord {
 
 export interface CaregiverAlert {
   id: string;
+  caregiverId?: string;
+  patientId?: string;
   patientName: string;
+  patientProfile?: {
+    age: number;
+    gender: string;
+    bloodGroup: string;
+    primaryCondition: string;
+    allergies: string[];
+  };
+  medicineId?: string;
   medicineName: string;
+  dosage: string;
   scheduledTime: string;
+  missedDate: string;
+  missedTime: string;
+  status: 'MISSED';
+  notificationDateTime: string;
+  createdAt: string;
   timestamp: string;
   message: string;
   read: boolean;
+  readAt?: string | null;
   severity: 'urgent' | 'warning' | 'info';
+}
+
+export interface PillExplanation {
+  medicineName: string;
+  dosage?: string;
+  whatIsIt: string;
+  whyPrescribed: string;
+  howItWorks: string;
+  howAndWhenToTake: string;
+  commonSideEffects: string;
+  precautions: string[];
+  interactions: string;
+  missedDoseGuidance: string;
+  whenToContactDoctor: string;
+  safetyDisclaimer?: string;
 }
 
 export interface ActiveReminder {
@@ -78,6 +110,31 @@ export interface CaregiverContact {
   isPrimary: boolean;
   email?: string;
   avatarColor: string;
+  profilePicture?: string;
+}
+
+export type UserRole = 'Patient' | 'Caregiver';
+
+export interface AuthUser {
+  id: string;
+  fullName: string;
+  email: string;
+  mobile: string;
+  age: number;
+  gender: string;
+  role: UserRole;
+  relationship: string;
+  address: string;
+  profilePicture: string;
+  bloodGroup?: string;
+  primaryCondition?: string;
+  allergies?: string[];
+  doctorName?: string;
+  doctorPhone?: string;
+  hospitalName?: string;
+  linkedPatientId?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface MedicalFacility {
@@ -118,3 +175,4 @@ export interface AiChatMessage {
 
 export type FontSizeSetting = 'normal' | 'large' | 'jumbo';
 export type AppMode = 'elder' | 'caregiver';
+

@@ -3,23 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Pill, 
-  Activity, 
-  Sparkles, 
-  MapPin, 
-  ShieldCheck, 
-  ShieldAlert, 
-  Volume2, 
-  PhoneCall, 
-  Heart, 
-  Calendar, 
-  AlertTriangle, 
-  CheckCircle2, 
-  XCircle, 
-  Bell, 
-  X 
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Pill,
+  Activity,
+  Sparkles,
+  MapPin,
+  ShieldCheck,
+  ShieldAlert,
+  Heart,
+  CheckCircle2,
+  XCircle,
+  X,
+  Loader2,
 } from 'lucide-react';
 import { Header } from './components/Header';
 import { TodaySchedule } from './components/TodaySchedule';
@@ -30,28 +26,22 @@ import { CaregiverPortal } from './components/CaregiverPortal';
 import { SosModal } from './components/SosModal';
 import { AddMedicineModal } from './components/AddMedicineModal';
 import { MedicineReminderModal } from './components/MedicineReminderModal';
-import { 
-  initialMedicines, 
-  initialVitals, 
-  initialCaregivers, 
-  initialFacilities, 
-  initialSeniorProfile,
-  initialMedicineHistory,
-  initialCaregiverAlerts
-} from './data/mockData';
-import { 
-  Medicine, 
-  VitalRecord, 
-  CaregiverContact, 
-  MedicalFacility, 
-  SeniorProfile, 
-  FontSizeSetting, 
-  AppMode, 
-  ActiveReminder, 
-  MedicineHistoryRecord, 
-  CaregiverAlert 
+import { AuthPage } from './components/AuthPage';
+import { MEDICAL_FACILITIES } from './data/facilities';
+import {
+  Medicine,
+  VitalRecord,
+  CaregiverContact,
+  MedicalFacility,
+  SeniorProfile,
+  FontSizeSetting,
+  ActiveReminder,
+  MedicineHistoryRecord,
+  CaregiverAlert,
+  AuthUser,
 } from './types';
 import { playSuccessChime, speakText, stopMedicineAlarm } from './utils/audio';
+import { apiRequest, getAuthToken, setAuthToken } from './utils/api';
 
 // Helper to check if a scheduled time string matches current hour and minute
 function checkTimeMatchesNow(timeStr: string, now: Date): boolean {
@@ -72,43 +62,50 @@ function checkTimeMatchesNow(timeStr: string, now: Date): boolean {
   return now.getHours() === targetHour && now.getMinutes() === targetMinute;
 }
 
+interface DashboardStateResponse {
+  patientId: string;
+  patientProfile: SeniorProfile;
+  medicines: Medicine[];
+  medicineHistory: MedicineHistoryRecord[];
+  caregiverAlerts: CaregiverAlert[];
+  vitals: VitalRecord[];
+  caregivers: CaregiverContact[];
+}
+
 export default function App() {
-  // App State with localStorage persistence
-  const [profile, setProfile] = useState<SeniorProfile>(() => {
-    const saved = localStorage.getItem('arogya_profile');
-    return saved ? JSON.parse(saved) : initialSeniorProfile;
-  });
+  // Authentication State
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
+  const [isLoadingDashboard, setIsLoadingDashboard] = useState<boolean>(false);
 
-  const [medicines, setMedicines] = useState<Medicine[]>(() => {
-    const saved = localStorage.getItem('arogya_medicines');
-    return saved ? JSON.parse(saved) : initialMedicines;
+  // Clinical & Database-backed State
+  const [profile, setProfile] = useState<SeniorProfile>({
+    name: 'Senior Patient',
+    age: 70,
+    gender: 'Male',
+    bloodGroup: 'B Positive (B+)',
+    primaryCondition: 'General Wellness',
+    allergies: ['None recorded'],
+    doctorName: 'Dr. Anita Roy, MD',
+    doctorPhone: '+91 98765 43210',
+    hospitalName: 'Apollo City Multispecialty Hospital',
+    homeAddress: 'New Delhi',
   });
-
-  const [vitals, setVitals] = useState<VitalRecord[]>(() => {
-    const saved = localStorage.getItem('arogya_vitals');
-    return saved ? JSON.parse(saved) : initialVitals;
-  });
-
-  const [medicineHistory, setMedicineHistory] = useState<MedicineHistoryRecord[]>(() => {
-    const saved = localStorage.getItem('arogya_med_history');
-    return saved ? JSON.parse(saved) : initialMedicineHistory;
-  });
-
-  const [caregiverAlerts, setCaregiverAlerts] = useState<CaregiverAlert[]>(() => {
-    const saved = localStorage.getItem('arogya_caregiver_alerts');
-    return saved ? JSON.parse(saved) : initialCaregiverAlerts;
-  });
-
-  const [caregivers] = useState<CaregiverContact[]>(initialCaregivers);
-  const [facilities] = useState<MedicalFacility[]>(initialFacilities);
+  const [medicines, setMedicines] = useState<Medicine[]>([]);
+  const [vitals, setVitals] = useState<VitalRecord[]>([]);
+  const [medicineHistory, setMedicineHistory] = useState<MedicineHistoryRecord[]>([]);
+  const [caregiverAlerts, setCaregiverAlerts] = useState<CaregiverAlert[]>([]);
+  const [caregivers, setCaregivers] = useState<CaregiverContact[]>([]);
+  const [facilities] = useState<MedicalFacility[]>(MEDICAL_FACILITIES);
 
   // Accessibility State
-  const [mode, setMode] = useState<AppMode>('elder');
   const [fontSize, setFontSize] = useState<FontSizeSetting>('normal');
   const [highContrast, setHighContrast] = useState<boolean>(false);
 
   // Active Tab
-  const [activeTab, setActiveTab] = useState<'today' | 'vitals' | 'ai' | 'map' | 'caregiver'>('today');
+  const [activeTab, setActiveTab] = useState<
+    'today' | 'vitals' | 'ai' | 'map' | 'caregiver'
+  >('today');
 
   // Modals & Reminders
   const [isSosOpen, setIsSosOpen] = useState<boolean>(false);
@@ -123,47 +120,307 @@ export default function App() {
     type: 'success' | 'missed';
   } | null>(null);
 
-  // Track triggered reminder keys to prevent multi-fire in same minute
+  // Real-time WebSocket state & notification tracking
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
   const triggeredSetRef = useRef<Set<string>>(new Set());
+  const knownAlertIdsRef = useRef<Set<string>>(new Set());
+  const alertsInitializedRef = useRef<boolean>(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Save state to localStorage
-  useEffect(() => {
-    localStorage.setItem('arogya_profile', JSON.stringify(profile));
-  }, [profile]);
+  const showTimedToast = useCallback(
+    (nextToast: { message: string; subMessage?: string; type: 'success' | 'missed' }, durationMs = 6000) => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setToast(nextToast);
+      toastTimerRef.current = setTimeout(() => {
+        setToast(null);
+      }, durationMs);
+    },
+    []
+  );
 
-  useEffect(() => {
-    localStorage.setItem('arogya_medicines', JSON.stringify(medicines));
-  }, [medicines]);
-
-  useEffect(() => {
-    localStorage.setItem('arogya_vitals', JSON.stringify(vitals));
-  }, [vitals]);
-
-  useEffect(() => {
-    localStorage.setItem('arogya_med_history', JSON.stringify(medicineHistory));
-  }, [medicineHistory]);
-
-  useEffect(() => {
-    localStorage.setItem('arogya_caregiver_alerts', JSON.stringify(caregiverAlerts));
-  }, [caregiverAlerts]);
-
-  // Request browser notification permission if available
-  useEffect(() => {
-    if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {});
+  const loadDashboardState = useCallback(async (options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setIsLoadingDashboard(true);
+    }
+    try {
+      const data = await apiRequest<DashboardStateResponse>('/api/dashboard/state');
+      setProfile(data.patientProfile);
+      setMedicines(data.medicines);
+      setMedicineHistory(data.medicineHistory);
+      setCaregiverAlerts(data.caregiverAlerts);
+      data.caregiverAlerts.forEach((a) => knownAlertIdsRef.current.add(a.id));
+      alertsInitializedRef.current = true;
+      setVitals(data.vitals);
+      setCaregivers(data.caregivers);
+    } catch (err) {
+      console.error('Failed to load dashboard state:', err);
+    } finally {
+      if (!options?.silent) {
+        setIsLoadingDashboard(false);
+      }
     }
   }, []);
 
-  // Scheduled Reminder Clock Tick (runs every 1 second)
+  // Verify active cookie session on initial load
   useEffect(() => {
+    let mounted = true;
+    const verifySession = async () => {
+      try {
+        const res = await apiRequest<{ user: AuthUser }>('/api/auth/me');
+        if (!mounted) return;
+        setCurrentUser(res.user);
+        setActiveTab(res.user.role === 'Caregiver' ? 'caregiver' : 'today');
+        await loadDashboardState();
+      } catch {
+        if (mounted) {
+          setCurrentUser(null);
+        }
+      } finally {
+        if (mounted) {
+          setIsCheckingAuth(false);
+        }
+      }
+    };
+    verifySession();
+    return () => {
+      mounted = false;
+    };
+  }, [loadDashboardState]);
+
+  // Role-based redirection upon Login / Registration
+  const handleAuthSuccess = async (user: AuthUser) => {
+    setCurrentUser(user);
+    setActiveTab(user.role === 'Caregiver' ? 'caregiver' : 'today');
+    await loadDashboardState();
+  };
+
+  // Logout
+  const handleLogout = async () => {
+    stopMedicineAlarm();
+    setActiveReminder(null);
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Proceed clearing client state even if request fails
+    }
+    setAuthToken(null);
+    setCurrentUser(null);
+    setWsConnected(false);
+    knownAlertIdsRef.current.clear();
+    alertsInitializedRef.current = false;
+    setMedicines([]);
+    setMedicineHistory([]);
+    setCaregiverAlerts([]);
+    setVitals([]);
+    setCaregivers([]);
+    setToast(null);
+  };
+
+  // Caregiver profile updated callback
+  const handleCaregiverProfileUpdated = (updated: AuthUser) => {
+    setCurrentUser(updated);
+    loadDashboardState({ silent: true });
+  };
+
+  // Handle incoming real-time or polled missed medicine alert idempotently
+  const handleIncomingCaregiverAlert = useCallback(
+    (incoming: CaregiverAlert) => {
+      const isBrandNew =
+        alertsInitializedRef.current && !knownAlertIdsRef.current.has(incoming.id) && !incoming.read;
+      knownAlertIdsRef.current.add(incoming.id);
+
+      setCaregiverAlerts((prev) => {
+        if (prev.some((a) => a.id === incoming.id)) {
+          return prev.map((a) => (a.id === incoming.id ? incoming : a));
+        }
+        return [incoming, ...prev];
+      });
+
+      if (incoming.medicineId) {
+        setMedicines((prev) =>
+          prev.map((m) =>
+            m.id === incoming.medicineId
+              ? { ...m, status: 'Missed', takenToday: false, missedAt: incoming.missedTime }
+              : m
+          )
+        );
+      }
+
+      if (isBrandNew) {
+        playSuccessChime();
+        showTimedToast(
+          {
+            message: 'Medicine Missed Alert!',
+            subMessage: incoming.message,
+            type: 'missed',
+          },
+          8000
+        );
+      }
+    },
+    [showTimedToast]
+  );
+
+  // Fetch notifications specifically for the authenticated Caregiver
+  const fetchCaregiverNotifications = useCallback(
+    async (caregiverId: string) => {
+      try {
+        const res = await apiRequest<{ notifications: CaregiverAlert[]; unreadCount: number }>(
+          `/api/notifications/caregiver/${encodeURIComponent(caregiverId)}`
+        );
+
+        let detectedNewUnread = false;
+        const freshUnread: CaregiverAlert[] = [];
+
+        for (const n of res.notifications) {
+          if (alertsInitializedRef.current && !knownAlertIdsRef.current.has(n.id) && !n.read) {
+            detectedNewUnread = true;
+            freshUnread.push(n);
+          }
+          knownAlertIdsRef.current.add(n.id);
+        }
+
+        alertsInitializedRef.current = true;
+        setCaregiverAlerts(res.notifications);
+
+        if (detectedNewUnread && freshUnread.length > 0) {
+          playSuccessChime();
+          showTimedToast(
+            {
+              message: 'Medicine Missed Alert!',
+              subMessage: freshUnread[0].message,
+              type: 'missed',
+            },
+            8000
+          );
+          loadDashboardState({ silent: true });
+        }
+      } catch (err) {
+        console.error('Failed to sync caregiver notifications:', err);
+      }
+    },
+    [loadDashboardState, showTimedToast]
+  );
+
+  // Mark a missed medicine notification as read
+  const handleMarkNotificationRead = useCallback(async (notificationId: string) => {
+    const res = await apiRequest<{ notification: CaregiverAlert }>(
+      `/api/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: 'PUT' }
+    );
+    setCaregiverAlerts((prev) =>
+      prev.map((a) => (a.id === notificationId ? res.notification : a))
+    );
+  }, []);
+
+  // Real-time WebSocket + automatic polling fallback for Caregiver notifications
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'Caregiver') {
+      setWsConnected(false);
+      return;
+    }
+
+    let isDisposed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempt = 0;
+
+    // Immediate fetch on login/mount
+    fetchCaregiverNotifications(currentUser.id);
+
+    const connectWebSocket = () => {
+      if (isDisposed) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const token = getAuthToken();
+      const wsUrl = `${protocol}//${window.location.host}/ws${
+        token ? `?token=${encodeURIComponent(token)}` : ''
+      }`;
+
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        setWsConnected(false);
+        return;
+      }
+
+      ws.onopen = () => {
+        if (isDisposed) return;
+        reconnectAttempt = 0;
+        setWsConnected(true);
+      };
+
+      ws.onmessage = (event) => {
+        if (isDisposed) return;
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload?.type === 'notification:missed_medicine' && payload.notification) {
+            handleIncomingCaregiverAlert(payload.notification);
+          } else if (payload?.type === 'notification:read' && payload.notificationId) {
+            setCaregiverAlerts((prev) =>
+              prev.map((a) =>
+                a.id === payload.notificationId
+                  ? { ...a, read: true, readAt: payload.readAt || new Date().toISOString() }
+                  : a
+              )
+            );
+          }
+        } catch {
+          // Ignore malformed frame
+        }
+      };
+
+      ws.onclose = () => {
+        if (isDisposed) return;
+        setWsConnected(false);
+        const delay = Math.min(15000, 3000 * Math.pow(1.5, reconnectAttempt));
+        reconnectAttempt += 1;
+        reconnectTimer = setTimeout(connectWebSocket, delay);
+      };
+
+      ws.onerror = () => {
+        setWsConnected(false);
+      };
+    };
+
+    connectWebSocket();
+
+    // Resilient API polling fallback every 8 seconds so notifications arrive even if WS drops
+    const pollInterval = setInterval(() => {
+      if (!isDisposed) {
+        fetchCaregiverNotifications(currentUser.id);
+      }
+    }, 8000);
+
+    return () => {
+      isDisposed = true;
+      setWsConnected(false);
+      clearInterval(pollInterval);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
+    };
+  }, [currentUser, fetchCaregiverNotifications, handleIncomingCaregiverAlert]);
+
+  // Request browser notification permission if available when authenticated
+  useEffect(() => {
+    if (currentUser && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+  }, [currentUser]);
+
+  // Scheduled Reminder Clock Tick (runs every 1 second while authenticated)
+  useEffect(() => {
+    if (!currentUser) return;
+
     const clockInterval = setInterval(() => {
       const now = new Date();
       const currentMinuteKey = `${now.getHours()}:${now.getMinutes()}`;
 
-      // If an active reminder is already open, do not open another simultaneously
       if (activeReminder) return;
 
-      // Check each medicine that is still 'Pending'
       for (const med of medicines) {
         if (med.status === 'Pending') {
           const reminderKey = `${med.id}-${currentMinuteKey}`;
@@ -171,8 +428,6 @@ export default function App() {
           if (checkTimeMatchesNow(med.exactTime, now)) {
             if (!triggeredSetRef.current.has(reminderKey)) {
               triggeredSetRef.current.add(reminderKey);
-
-              // Trigger scheduled alarm
               triggerMedicineAlarm(med);
               break;
             }
@@ -182,7 +437,7 @@ export default function App() {
     }, 1000);
 
     return () => clearInterval(clockInterval);
-  }, [medicines, activeReminder]);
+  }, [currentUser, medicines, activeReminder]);
 
   // Trigger Active Reminder Alarm
   const triggerMedicineAlarm = (med: Medicine) => {
@@ -193,184 +448,197 @@ export default function App() {
       scheduledTime: med.exactTime,
       instructions: med.instructions,
       pillColor: med.pillColor,
-      remainingSeconds: 300, // 5-minute active window
+      remainingSeconds: 300,
     });
 
-    // Native browser notification if supported
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
-        new Notification(`Time to take your medicine!`, {
+        new Notification('Time to take your medicine!', {
           body: `Please take ${med.name} (${med.dosage}) - ${med.exactTime}`,
           icon: '/favicon.ico',
         });
-      } catch (e) {}
+      } catch {
+        // Ignore notification errors in sandboxed iframes
+      }
     }
   };
 
-  // Requirement 3: When User Clicks "Taken"
-  const handleMarkTaken = (medicineId: string) => {
-    // 1. Immediately stop the alarm
+  // When User Clicks "Taken"
+  const handleMarkTaken = async (medicineId: string) => {
     stopMedicineAlarm();
     setActiveReminder(null);
 
-    const now = new Date();
-    const timeFormatted = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+    const targetMed = medicines.find((m) => m.id === medicineId);
+    const targetedMedName = targetMed?.name || 'Medicine';
 
-    let targetedMedName = 'Medicine';
-    let targetedMedDosage = '';
-    let targetedScheduledTime = '';
+    try {
+      const res = await apiRequest<{
+        status: 'Taken';
+        takenAt: string;
+        remainingStock: number;
+        historyEntry: MedicineHistoryRecord;
+      }>(`/api/medicines/${encodeURIComponent(medicineId)}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status: 'Taken' }),
+      });
 
-    // 2. Mark the medicine status as "Taken"
-    setMedicines((prev) =>
-      prev.map((med) => {
-        if (med.id === medicineId) {
-          targetedMedName = med.name;
-          targetedMedDosage = med.dosage;
-          targetedScheduledTime = med.exactTime;
-          return {
-            ...med,
-            status: 'Taken',
-            takenToday: true,
-            takenAt: timeFormatted,
-            remainingStock: Math.max(0, med.remainingStock - 1),
-          };
-        }
-        return med;
-      })
-    );
+      setMedicines((prev) =>
+        prev.map((med) =>
+          med.id === medicineId
+            ? {
+                ...med,
+                status: 'Taken',
+                takenToday: true,
+                takenAt: res.takenAt,
+                missedAt: undefined,
+                remainingStock: res.remainingStock,
+              }
+            : med
+        )
+      );
+      setMedicineHistory((prev) => [res.historyEntry, ...prev]);
 
-    // 3. Save the taken time in the medicine history
-    const historyEntry: MedicineHistoryRecord = {
-      id: `hist-${Date.now()}`,
-      medicineId,
-      medicineName: targetedMedName,
-      dosage: targetedMedDosage,
-      scheduledTime: targetedScheduledTime || timeFormatted,
-      status: 'Taken',
-      recordedAt: now.toISOString(),
-      timeString: `${timeFormatted}, Today`,
-      notes: 'Medicine taken successfully on schedule',
-    };
-    setMedicineHistory((prev) => [historyEntry, ...prev]);
+      playSuccessChime();
+      speakText('Medicine taken successfully. Great job!');
 
-    // 4. Audio confirmation & Toast: "Medicine taken successfully."
-    playSuccessChime();
-    speakText('Medicine taken successfully. Great job!');
-
-    setToast({
-      message: 'Medicine taken successfully.',
-      subMessage: `${targetedMedName} recorded as taken at ${timeFormatted}.`,
-      type: 'success',
-    });
-    setTimeout(() => setToast(null), 5000);
+      setToast({
+        message: 'Medicine taken successfully.',
+        subMessage: `${targetedMedName} recorded as taken at ${res.takenAt}.`,
+        type: 'success',
+      });
+      setTimeout(() => setToast(null), 5000);
+    } catch (err: any) {
+      setToast({
+        message: 'Unable to record taken medicine.',
+        subMessage: err.message,
+        type: 'missed',
+      });
+      setTimeout(() => setToast(null), 5000);
+    }
   };
 
-  // Requirement 4: When User Clicks "Missed"
-  const handleMarkMissed = (medicineId: string) => {
-    // 1. Immediately stop the alarm
+  // When User Clicks "Missed" or 5-Minute Window Expires
+  const handleMarkMissed = async (medicineId: string) => {
     stopMedicineAlarm();
     setActiveReminder(null);
 
-    const now = new Date();
-    const timeFormatted = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+    try {
+      const res = await apiRequest<{
+        status: 'Missed';
+        missedAt: string;
+        historyEntry: MedicineHistoryRecord;
+        alert: CaregiverAlert;
+      }>(`/api/medicines/${encodeURIComponent(medicineId)}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status: 'Missed' }),
+      });
 
-    let targetedMedName = 'Medicine';
-    let targetedMedDosage = '';
-    let targetedScheduledTime = timeFormatted;
+      setMedicines((prev) =>
+        prev.map((med) =>
+          med.id === medicineId
+            ? {
+                ...med,
+                status: 'Missed',
+                takenToday: false,
+                missedAt: res.missedAt,
+              }
+            : med
+        )
+      );
+      setMedicineHistory((prev) =>
+        prev.some((h) => h.id === res.historyEntry.id) ? prev : [res.historyEntry, ...prev]
+      );
+      knownAlertIdsRef.current.add(res.alert.id);
+      setCaregiverAlerts((prev) =>
+        prev.some((a) => a.id === res.alert.id) ? prev : [res.alert, ...prev]
+      );
 
-    // 2. Mark the medicine status as "Missed"
-    setMedicines((prev) =>
-      prev.map((med) => {
-        if (med.id === medicineId) {
-          targetedMedName = med.name;
-          targetedMedDosage = med.dosage;
-          targetedScheduledTime = med.exactTime;
-          return {
-            ...med,
-            status: 'Missed',
-            takenToday: false,
-            missedAt: timeFormatted,
-          };
-        }
-        return med;
-      })
-    );
+      speakText('Medicine marked as missed. Caregiver alert has been sent.');
 
-    // 3. Save in medicine history
-    const historyEntry: MedicineHistoryRecord = {
-      id: `hist-${Date.now()}`,
-      medicineId,
-      medicineName: targetedMedName,
-      dosage: targetedMedDosage,
-      scheduledTime: targetedScheduledTime,
-      status: 'Missed',
-      recordedAt: now.toISOString(),
-      timeString: `${timeFormatted}, Today`,
-      notes: 'Missed dose - Registered caregiver notified',
-    };
-    setMedicineHistory((prev) => [historyEntry, ...prev]);
-
-    // 4. Send alert/notification to the registered caregiver:
-    // "[Patient Name] missed the scheduled dose of [Medicine Name] at [Scheduled Time]."
-    const alertMessage = `${profile.name} missed the scheduled dose of ${targetedMedName} at ${targetedScheduledTime}.`;
-
-    const newAlert: CaregiverAlert = {
-      id: `alert-${Date.now()}`,
-      patientName: profile.name,
-      medicineName: targetedMedName,
-      scheduledTime: targetedScheduledTime,
-      timestamp: `${timeFormatted}, Today`,
-      message: alertMessage,
-      read: false,
-      severity: 'urgent',
-    };
-    setCaregiverAlerts((prev) => [newAlert, ...prev]);
-
-    // 5. Spoken feedback & Toast: "Medicine marked as missed."
-    speakText('Medicine marked as missed. Caregiver alert has been sent.');
-
-    setToast({
-      message: 'Medicine marked as missed.',
-      subMessage: `Alert sent to caregiver: "${alertMessage}"`,
-      type: 'missed',
-    });
-    setTimeout(() => setToast(null), 6000);
+      showTimedToast(
+        {
+          message: 'Medicine marked as missed.',
+          subMessage: `Alert sent to caregiver: "${res.alert.message}"`,
+          type: 'missed',
+        },
+        6000
+      );
+    } catch (err: any) {
+      showTimedToast(
+        {
+          message: 'Unable to update missed status.',
+          subMessage: err.message,
+          type: 'missed',
+        },
+        5000
+      );
+    }
   };
 
   // Toggle take for standard list
-  const handleToggleTake = (id: string) => {
+  const handleToggleTake = async (id: string) => {
     const med = medicines.find((m) => m.id === id);
     if (!med) return;
+
     if (med.status === 'Taken') {
-      // Undo
-      setMedicines((prev) =>
-        prev.map((m) => (m.id === id ? { ...m, status: 'Pending', takenToday: false, takenAt: undefined } : m))
-      );
+      try {
+        await apiRequest(`/api/medicines/${encodeURIComponent(id)}/status`, {
+          method: 'POST',
+          body: JSON.stringify({ status: 'Pending' }),
+        });
+        setMedicines((prev) =>
+          prev.map((m) =>
+            m.id === id ? { ...m, status: 'Pending', takenToday: false, takenAt: undefined } : m
+          )
+        );
+      } catch (err) {
+        console.error(err);
+      }
     } else {
-      handleMarkTaken(id);
+      await handleMarkTaken(id);
     }
   };
 
-  // Add new medicine with scheduled time
-  const handleAddMedicine = (newMedData: Omit<Medicine, 'id' | 'takenToday' | 'status'>) => {
-    const newMed: Medicine = {
-      ...newMedData,
-      id: `med-${Date.now()}`,
-      status: 'Pending',
-      takenToday: false,
-    };
-    setMedicines((prev) => [newMed, ...prev]);
-    playSuccessChime();
-    speakText(`Scheduled reminder set for ${newMed.name} at ${newMed.exactTime}.`);
+  // Add new medicine with scheduled time (persisted in SQLite)
+  const handleAddMedicine = async (
+    newMedData: Omit<Medicine, 'id' | 'takenToday' | 'status'>
+  ) => {
+    try {
+      const res = await apiRequest<{ medicine: Medicine }>('/api/medicines', {
+        method: 'POST',
+        body: JSON.stringify(newMedData),
+      });
+      setMedicines((prev) => [res.medicine, ...prev]);
+      playSuccessChime();
+      speakText(
+        `Scheduled reminder set for ${res.medicine.name} at ${res.medicine.exactTime}.`
+      );
+    } catch (err: any) {
+      setToast({
+        message: 'Failed to save medicine schedule.',
+        subMessage: err.message,
+        type: 'missed',
+      });
+      setTimeout(() => setToast(null), 5000);
+    }
   };
 
-  // Add new vital reading
-  const handleAddVital = (newVitalData: Omit<VitalRecord, 'id'>) => {
-    const newVital: VitalRecord = {
-      ...newVitalData,
-      id: `vit-${Date.now()}`,
-    };
-    setVitals((prev) => [newVital, ...prev]);
+  // Add new vital reading (persisted in SQLite)
+  const handleAddVital = async (newVitalData: Omit<VitalRecord, 'id'>) => {
+    try {
+      const res = await apiRequest<{ vital: VitalRecord }>('/api/vitals', {
+        method: 'POST',
+        body: JSON.stringify(newVitalData),
+      });
+      setVitals((prev) => [res.vital, ...prev]);
+    } catch (err: any) {
+      setToast({
+        message: 'Failed to save vital reading.',
+        subMessage: err.message,
+        type: 'missed',
+      });
+      setTimeout(() => setToast(null), 5000);
+    }
   };
 
   // Open Gemini AI explainer for specific pill
@@ -379,14 +647,34 @@ export default function App() {
     setActiveTab('ai');
   };
 
-  // Calculate adherence percentage
+  // Calculate adherence percentage & unread notification count
   const totalMeds = medicines.length;
   const takenMeds = medicines.filter((m) => m.status === 'Taken').length;
   const adherencePercentage = totalMeds > 0 ? Math.round((takenMeds / totalMeds) * 100) : 100;
+  const unreadAlertCount = caregiverAlerts.filter((a) => !a.read).length;
 
-  // Font size scale class on outer wrapper
   const fontSizeWrapperClass =
     fontSize === 'jumbo' ? 'text-lg' : fontSize === 'large' ? 'text-base' : 'text-sm';
+
+  // Loading Screen while verifying session cookie
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen w-full bg-gradient-to-br from-slate-50 via-blue-50 to-purple-50 flex flex-col items-center justify-center gap-4 font-['Plus_Jakarta_Sans',sans-serif]">
+        <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-purple-600 to-blue-600 flex items-center justify-center text-white shadow-lg">
+          <Heart className="w-7 h-7 fill-white" />
+        </div>
+        <div className="flex items-center gap-2 text-slate-700 font-bold text-sm">
+          <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+          <span>Connecting to ArogyaLink...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Unauthenticated -> Show Login / Registration / Forgot Password
+  if (!currentUser) {
+    return <AuthPage onAuthSuccess={handleAuthSuccess} />;
+  }
 
   return (
     <div
@@ -396,8 +684,8 @@ export default function App() {
     >
       {/* Top Header & Accessibility Bar */}
       <Header
-        mode={mode}
-        setMode={setMode}
+        currentUser={currentUser}
+        onLogout={handleLogout}
         fontSize={fontSize}
         setFontSize={setFontSize}
         highContrast={highContrast}
@@ -408,25 +696,27 @@ export default function App() {
       />
 
       {/* Main Navigation Bar */}
-      <nav className={`w-full border-b sticky top-[108px] z-20 transition ${
-        highContrast ? 'bg-zinc-950 border-yellow-500/50' : 'bg-white/90 backdrop-blur-md border-slate-200'
-      }`}>
+      <nav
+        className={`w-full border-b sticky top-[104px] z-20 transition ${
+          highContrast ? 'bg-zinc-950 border-yellow-500/50' : 'bg-white/90 backdrop-blur-md border-slate-200'
+        }`}
+      >
         <div className="max-w-7xl mx-auto px-4 flex items-center justify-between overflow-x-auto scrollbar-none py-2 gap-1 sm:gap-2">
           {[
-            { 
-              id: 'today', 
-              label: "Today's Schedule & Reminders", 
-              icon: <Pill className="w-4 h-4" />, 
-              count: medicines.filter(m => m.status === 'Pending').length 
+            {
+              id: 'today',
+              label: "Today's Schedule & Reminders",
+              icon: <Pill className="w-4 h-4" />,
+              count: medicines.filter((m) => m.status === 'Pending').length,
             },
             { id: 'vitals', label: 'Vitals & BP Log', icon: <Activity className="w-4 h-4" /> },
             { id: 'ai', label: 'Arogya AI Guide', icon: <Sparkles className="w-4 h-4 text-teal-500" /> },
             { id: 'map', label: 'Nearby Hospitals & Care', icon: <MapPin className="w-4 h-4" /> },
-            { 
-              id: 'caregiver', 
-              label: 'Caregiver Portal', 
+            {
+              id: 'caregiver',
+              label: 'Caregiver Portal',
               icon: <ShieldCheck className="w-4 h-4 text-indigo-500" />,
-              alertCount: caregiverAlerts.length
+              alertCount: unreadAlertCount,
             },
           ].map((tab: any) => {
             const isActive = activeTab === tab.id;
@@ -439,21 +729,25 @@ export default function App() {
                 }}
                 className={`flex items-center gap-2 px-3 sm:px-4 py-2.5 rounded-2xl font-extrabold text-xs sm:text-sm whitespace-nowrap transition cursor-pointer ${
                   isActive
-                    ? 'bg-teal-700 text-white shadow-sm shadow-teal-700/20'
+                    ? tab.id === 'caregiver'
+                      ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/20'
+                      : 'bg-teal-700 text-white shadow-sm shadow-teal-700/20'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                 }`}
               >
                 {tab.icon}
                 <span>{tab.label}</span>
                 {tab.count !== undefined && tab.count > 0 && (
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold ${
-                    isActive ? 'bg-teal-900 text-teal-200' : 'bg-amber-100 text-amber-800'
-                  }`}>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold tabular-nums ${
+                      isActive ? 'bg-teal-900 text-teal-200' : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
                     {tab.count} due
                   </span>
                 )}
                 {tab.alertCount !== undefined && tab.alertCount > 0 && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-full font-black bg-rose-600 text-white animate-pulse">
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full font-black bg-rose-600 text-white tabular-nums">
                     {tab.alertCount} alert{tab.alertCount > 1 ? 's' : ''}
                   </span>
                 )}
@@ -463,17 +757,21 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Floating Confirmation / Alert Toast (Requirements 3 & 4) */}
+      {/* Floating Confirmation / Alert Toast */}
       {toast && (
         <div className="fixed top-28 right-4 z-50 max-w-md w-full animate-in slide-in-from-top duration-300">
-          <div className={`p-4 sm:p-5 rounded-2xl shadow-xl border-2 flex items-start gap-3 ${
-            toast.type === 'success'
-              ? 'bg-emerald-50 text-emerald-950 border-emerald-400'
-              : 'bg-rose-50 text-rose-950 border-rose-400'
-          }`}>
-            <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 ${
-              toast.type === 'success' ? 'bg-emerald-600' : 'bg-rose-600'
-            }`}>
+          <div
+            className={`p-4 sm:p-5 rounded-2xl shadow-xl border-2 flex items-start gap-3 ${
+              toast.type === 'success'
+                ? 'bg-emerald-50 text-emerald-950 border-emerald-400'
+                : 'bg-rose-50 text-rose-950 border-rose-400'
+            }`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 ${
+                toast.type === 'success' ? 'bg-emerald-600' : 'bg-rose-600'
+              }`}
+            >
               {toast.type === 'success' ? (
                 <CheckCircle2 className="w-6 h-6" />
               ) : (
@@ -481,9 +779,7 @@ export default function App() {
               )}
             </div>
             <div className="flex-1 min-w-0">
-              <h4 className="font-black text-base font-['Outfit']">
-                {toast.message}
-              </h4>
+              <h4 className="font-black text-base font-['Outfit']">{toast.message}</h4>
               {toast.subMessage && (
                 <p className="text-xs font-semibold mt-0.5 leading-relaxed opacity-90">
                   {toast.subMessage}
@@ -502,59 +798,81 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6 sm:py-8">
-        {activeTab === 'today' && (
-          <TodaySchedule
-            medicines={medicines}
-            medicineHistory={medicineHistory}
-            onToggleTake={handleToggleTake}
-            onMarkTaken={handleMarkTaken}
-            onMarkMissed={handleMarkMissed}
-            onTriggerAlarm={triggerMedicineAlarm}
-            onOpenExplain={handleOpenExplain}
-            onOpenAddModal={() => setIsAddMedOpen(true)}
-            fontSize={fontSize}
-            highContrast={highContrast}
-          />
-        )}
+        {isLoadingDashboard && medicines.length === 0 ? (
+          <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-500">
+            <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
+            <span className="text-sm font-semibold">Loading your health records...</span>
+          </div>
+        ) : (
+          <>
+            {activeTab === 'today' && (
+              <TodaySchedule
+                medicines={medicines}
+                medicineHistory={medicineHistory}
+                onToggleTake={handleToggleTake}
+                onMarkTaken={handleMarkTaken}
+                onMarkMissed={handleMarkMissed}
+                onTriggerAlarm={triggerMedicineAlarm}
+                onOpenExplain={handleOpenExplain}
+                onOpenAddModal={() => setIsAddMedOpen(true)}
+                fontSize={fontSize}
+                highContrast={highContrast}
+              />
+            )}
 
-        {activeTab === 'vitals' && (
-          <VitalsTracker
-            vitals={vitals}
-            onAddVital={handleAddVital}
-            profile={profile}
-            highContrast={highContrast}
-          />
-        )}
+            {activeTab === 'vitals' && (
+              <VitalsTracker
+                vitals={vitals}
+                onAddVital={handleAddVital}
+                profile={profile}
+                highContrast={highContrast}
+                adherencePercentage={adherencePercentage}
+                missedMeds={medicines
+                  .filter((m) => m.status === 'Missed')
+                  .map((m) => ({
+                    name: m.name,
+                    dosage: m.dosage,
+                    scheduledTime: m.exactTime,
+                  }))}
+              />
+            )}
 
-        {activeTab === 'ai' && (
-          <ArogyaAiAssistant
-            profile={profile}
-            medicines={medicines}
-            selectedMedicineToExplain={medicineToExplain}
-            onClearSelectedMedicine={() => setMedicineToExplain(null)}
-            onTriggerSos={() => setIsSosOpen(true)}
-            highContrast={highContrast}
-          />
-        )}
+            {activeTab === 'ai' && (
+              <ArogyaAiAssistant
+                profile={profile}
+                medicines={medicines}
+                selectedMedicineToExplain={medicineToExplain}
+                onClearSelectedMedicine={() => setMedicineToExplain(null)}
+                onTriggerSos={() => setIsSosOpen(true)}
+                highContrast={highContrast}
+              />
+            )}
 
-        {activeTab === 'map' && (
-          <NearbyHospitalsMap
-            facilities={facilities}
-            profile={profile}
-            highContrast={highContrast}
-          />
-        )}
+            {activeTab === 'map' && (
+              <NearbyHospitalsMap
+                facilities={facilities}
+                profile={profile}
+                highContrast={highContrast}
+              />
+            )}
 
-        {activeTab === 'caregiver' && (
-          <CaregiverPortal
-            profile={profile}
-            medicines={medicines}
-            caregivers={caregivers}
-            vitals={vitals}
-            caregiverAlerts={caregiverAlerts}
-            adherencePercentage={adherencePercentage}
-            highContrast={highContrast}
-          />
+            {activeTab === 'caregiver' && (
+              <CaregiverPortal
+                currentUser={currentUser}
+                profile={profile}
+                medicines={medicines}
+                caregivers={caregivers}
+                vitals={vitals}
+                caregiverAlerts={caregiverAlerts}
+                adherencePercentage={adherencePercentage}
+                highContrast={highContrast}
+                wsConnected={wsConnected}
+                onCaregiverProfileUpdated={handleCaregiverProfileUpdated}
+                onMarkNotificationRead={handleMarkNotificationRead}
+                onPatientLinked={() => loadDashboardState({ silent: true })}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -564,7 +882,7 @@ export default function App() {
           onClick={() => setIsSosOpen(true)}
           className="group relative flex items-center gap-2.5 px-5 py-3.5 rounded-full bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-black text-sm sm:text-base shadow-2xl shadow-red-600/50 border-2 border-white ring-4 ring-red-400/40 transition transform active:scale-95 cursor-pointer"
         >
-          <ShieldAlert className="w-6 h-6 animate-pulse" />
+          <ShieldAlert className="w-6 h-6" />
           <span className="tracking-wide">SOS EMERGENCY</span>
         </button>
       </div>
@@ -582,7 +900,7 @@ export default function App() {
         </div>
       </footer>
 
-      {/* 5-Minute Medicine Reminder Modal (Requirements 1, 2, 3, 4) */}
+      {/* 5-Minute Medicine Reminder Modal */}
       <MedicineReminderModal
         reminder={activeReminder}
         profile={profile}
